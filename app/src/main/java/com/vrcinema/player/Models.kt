@@ -6,7 +6,7 @@ import android.content.Context
 const val SEEK_SECONDS = 30
 
 /** Shown on the main screen so you can tell which build is installed. */
-const val BUILD_TAG = "3"
+const val BUILD_TAG = "4"
 
 /** Intent extra: open the lens test grid instead of a movie. */
 const val EXTRA_GRID = "grid"

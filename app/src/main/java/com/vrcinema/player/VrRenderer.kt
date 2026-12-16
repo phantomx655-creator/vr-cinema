@@ -21,6 +21,7 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.sign
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Stereo VR renderer.
@@ -79,6 +80,11 @@ class VrRenderer(
     private val vp = FloatArray(16)
     private val model = FloatArray(16)
     private val mvp = FloatArray(16)
+    private val vpLocked = FloatArray(16)
+    private var activeVp: FloatArray = vp
+
+    /** At 100% the screen is glued to your eyes, whatever position you are in (sitting, lying down...). */
+    private val locked: Boolean get() = cfg.follow >= 0.98f
     private val fwd = FloatArray(3)
     private val gazeR = FloatArray(3)
     private val gazeU = FloatArray(3)
@@ -257,6 +263,8 @@ class VrRenderer(
             Matrix.translateM(tmp, 0, -eyeOffset, 0f, 0f)
             Matrix.multiplyMM(viewEye, 0, tmp, 0, viewRot, 0)
             Matrix.multiplyMM(vp, 0, proj, 0, viewEye, 0)
+            // same eye offset but no head rotation: used for the head-locked screen
+            Matrix.multiplyMM(vpLocked, 0, proj, 0, tmp, 0)
 
             if (gridMode) drawGrid() else if (hasFrame) drawVideo()
             if (menuOpen) drawMenu()
@@ -291,8 +299,9 @@ class VrRenderer(
     // ------------------------------------------------------------------ scene
 
     private fun drawVideo() {
+        activeVp = if (locked) vpLocked else vp
         setScreenModel(videoAspect)
-        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+        Matrix.multiplyMM(mvp, 0, activeVp, 0, model, 0)
 
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glUseProgram(videoProg)
@@ -309,8 +318,10 @@ class VrRenderer(
         val w = SCREEN_WIDTH * cfg.screenScale
         val h = w / aspect
         Matrix.setIdentityM(model, 0)
-        Matrix.rotateM(model, 0, Math.toDegrees(-sYaw.toDouble()).toFloat(), 0f, 1f, 0f)
-        Matrix.rotateM(model, 0, Math.toDegrees(sPitch.toDouble()).toFloat(), 1f, 0f, 0f)
+        if (!locked) {
+            Matrix.rotateM(model, 0, Math.toDegrees(-sYaw.toDouble()).toFloat(), 0f, 1f, 0f)
+            Matrix.rotateM(model, 0, Math.toDegrees(sPitch.toDouble()).toFloat(), 1f, 0f, 0f)
+        }
         Matrix.translateM(model, 0, 0f, 0f, -SCREEN_DISTANCE)
         Matrix.scaleM(model, 0, w / 2f, h / 2f, 1f)
     }
@@ -346,6 +357,7 @@ class VrRenderer(
 
     /** Lens test grid: straight lines, a border, a center cross and a circle. */
     private fun drawGrid() {
+        activeVp = if (locked) vpLocked else vp
         setScreenModel(16f / 9f)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
@@ -356,6 +368,7 @@ class VrRenderer(
     private fun drawMenu() {
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        activeVp = vp
 
         val d = MENU_DISTANCE
         for (i in 0..2) {
@@ -404,7 +417,7 @@ class VrRenderer(
     }
 
     private fun drawOverlay(mode: Float, progress: Float, r: Float, g: Float, b: Float, a: Float) {
-        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+        Matrix.multiplyMM(mvp, 0, activeVp, 0, model, 0)
         GLES20.glUseProgram(overlayProg)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(overlayProg, "uMVP"), 1, false, mvp, 0)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(overlayProg, "uMode"), mode)
@@ -414,7 +427,7 @@ class VrRenderer(
     }
 
     private fun drawIcon(tex: Int) {
-        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+        Matrix.multiplyMM(mvp, 0, activeVp, 0, model, 0)
         GLES20.glUseProgram(iconProg)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(iconProg, "uMVP"), 1, false, mvp, 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -461,12 +474,32 @@ class VrRenderer(
     private fun openMenu() {
         // Put the menu a little below where you are looking right now, so the
         // pointer does not start on a button.
-        val yaw = atan2(fwd[0], -fwd[2])
-        val pitch = asin(fwd[1].coerceIn(-1f, 1f)).coerceIn(-0.45f, 0.45f) - 0.30f
-        menuN[0] = cos(pitch) * sin(yaw)
-        menuN[1] = sin(pitch)
-        menuN[2] = -cos(pitch) * cos(yaw)
-        axesFor(menuN, menuR, menuU)
+        // Works in any position (sitting, lying down): tilt the gaze direction down
+        // by about 17 degrees, relative to your own head.
+        val ca = cos(0.30f)
+        val sa = sin(0.30f)
+        val mx = fwd[0] * ca - viewRot[1] * sa
+        val my = fwd[1] * ca - viewRot[5] * sa
+        val mz = fwd[2] * ca - viewRot[9] * sa
+        val ml = sqrt(mx * mx + my * my + mz * mz)
+        menuN[0] = mx / ml
+        menuN[1] = my / ml
+        menuN[2] = mz / ml
+        // menu "right" = your head's right, made perpendicular to the menu direction
+        var rx = viewRot[0]
+        var ry = viewRot[4]
+        var rz = viewRot[8]
+        val dr = rx * menuN[0] + ry * menuN[1] + rz * menuN[2]
+        rx -= dr * menuN[0]
+        ry -= dr * menuN[1]
+        rz -= dr * menuN[2]
+        val rl = sqrt(rx * rx + ry * ry + rz * rz)
+        menuR[0] = rx / rl
+        menuR[1] = ry / rl
+        menuR[2] = rz / rl
+        menuU[0] = menuR[1] * menuN[2] - menuR[2] * menuN[1]
+        menuU[1] = menuR[2] * menuN[0] - menuR[0] * menuN[2]
+        menuU[2] = menuR[0] * menuN[1] - menuR[1] * menuN[0]
         menuOpen = true
         hoverIdx = -1
         dwell = 0f

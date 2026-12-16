@@ -46,6 +46,7 @@ class HeadTracker(
         val s = sensor ?: return
         resetDetector(0f, 0L)
         haveHeading = false
+        havePrev = false
         val t = HandlerThread("head-tracker").also { it.start() }
         thread = t
         sensorManager.registerListener(this, s, SensorManager.SENSOR_DELAY_FASTEST, Handler(t.looper))
@@ -85,7 +86,29 @@ class HeadTracker(
         val h = atan2(-remapped[2], -remapped[6])
         heading = h
         hasData = true
-        detectShake(h, event.timestamp)
+        detectShake(headYawDeltaDeg(), event.timestamp)
+        System.arraycopy(remapped, 0, prev, 0, 16)
+    }
+
+    private val prev = FloatArray(16)
+    private var havePrev = false
+
+    /**
+     * How far the head turned about its OWN vertical axis since the last sample (degrees).
+     * Works in any position: sitting up, reclined or lying down.
+     */
+    private fun headYawDeltaDeg(): Float {
+        if (!havePrev) {
+            havePrev = true
+            return 0f
+        }
+        var d02 = 0f
+        var d20 = 0f
+        for (k in 0..2) {
+            d02 += prev[k * 4] * remapped[k * 4 + 2]
+            d20 += prev[k * 4 + 2] * remapped[k * 4]
+        }
+        return Math.toDegrees(((d02 - d20) / 2f).toDouble()).toFloat()
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -114,19 +137,14 @@ class HeadTracker(
         anchorT = t
     }
 
-    private fun detectShake(h: Float, t: Long) {
+    private fun detectShake(deltaDeg: Float, t: Long) {
         if (!haveHeading) {
             haveHeading = true
-            lastHeading = h
             yawDeg = 0f
             resetDetector(0f, t)
             return
         }
-        var d = h - lastHeading
-        while (d > PI) d -= (2 * PI).toFloat()
-        while (d < -PI) d += (2 * PI).toFloat()
-        lastHeading = h
-        yawDeg += Math.toDegrees(d.toDouble()).toFloat()
+        yawDeg += deltaDeg
 
         if (t < cooldownUntil) {
             resetDetector(yawDeg, t)
