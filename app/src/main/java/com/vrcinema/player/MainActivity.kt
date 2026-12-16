@@ -41,7 +41,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         col.addView(TextView(this).apply {
-            text = "VR Cinema"
+            text = "VR Cinema  (v$BUILD_TAG)"
             textSize = 30f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(0xFFFFFFFF.toInt())
@@ -92,6 +92,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
         slider(col, "Eye spacing (lens centers)", VrSettings.KEY_SPACING, -30, 30, 0) { "$it" }
+
+        col.addView(Button(this).apply {
+            text = "Reset all settings to default"
+            textSize = 14f
+            setOnClickListener {
+                getSharedPreferences(VrSettings.PREFS, MODE_PRIVATE).edit().clear().apply()
+                recreate()
+            }
+        })
 
         col.addView(TextView(this).apply {
             text = "Tip: if straight lines look curved at the edges, change Lens correction. " +
