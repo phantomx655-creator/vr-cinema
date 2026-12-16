@@ -13,10 +13,13 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.sign
 import kotlin.math.sin
 
 /**
@@ -31,6 +34,7 @@ class VrRenderer(
     private val tracker: HeadTracker,
     private val control: PlayerControl,
     private val cfg: VrSettings,
+    private val gridMode: Boolean,
     private val onSurfaceReady: (Surface) -> Unit,
 ) : GLSurfaceView.Renderer {
 
@@ -80,6 +84,10 @@ class VrRenderer(
     private val gazeU = FloatArray(3)
     private var heading0 = 0f
     private var lastFrameMs = 0L
+
+    // where the cinema screen currently sits (radians, relative to the recentered front)
+    private var sYaw = 0f
+    private var sPitch = 0f
 
     // ---- menu state (menu lives in "cinema" space, fixed in the room)
     private var menuOpen = false
@@ -209,6 +217,8 @@ class VrRenderer(
             heading0 = tracker.heading
             recenterRequested = false
             menuOpen = false
+            sYaw = 0f
+            sPitch = 0f
         }
 
         // cinema space -> world (East/North/Up), rotated so "straight ahead" is where you recentered
@@ -225,6 +235,8 @@ class VrRenderer(
         fwd[0] = -viewRot[2]
         fwd[1] = -viewRot[6]
         fwd[2] = -viewRot[10]
+
+        updateScreenFollow(dt)
 
         if (toggleRequested) {
             toggleRequested = false
@@ -246,7 +258,7 @@ class VrRenderer(
             Matrix.multiplyMM(viewEye, 0, tmp, 0, viewRot, 0)
             Matrix.multiplyMM(vp, 0, proj, 0, viewEye, 0)
 
-            if (hasFrame) drawVideo()
+            if (gridMode) drawGrid() else if (hasFrame) drawVideo()
             if (menuOpen) drawMenu()
         }
 
@@ -266,6 +278,10 @@ class VrRenderer(
         GLES20.glUniform1i(GLES20.glGetUniformLocation(distortProg, "uTex"), 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         for (eye in 0..1) {
+            GLES20.glUniform1f(
+                GLES20.glGetUniformLocation(distortProg, "uCenter"),
+                if (eye == 0) -cfg.eyeSpacing else cfg.eyeSpacing,
+            )
             GLES20.glViewport(eye * halfW, 0, halfW, screenH)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, eyeTex[eye])
             drawQuad(distortProg)
@@ -275,11 +291,7 @@ class VrRenderer(
     // ------------------------------------------------------------------ scene
 
     private fun drawVideo() {
-        val w = SCREEN_WIDTH * cfg.screenScale
-        val h = w / videoAspect
-        Matrix.setIdentityM(model, 0)
-        Matrix.translateM(model, 0, 0f, 0f, -SCREEN_DISTANCE)
-        Matrix.scaleM(model, 0, w / 2f, h / 2f, 1f)
+        setScreenModel(videoAspect)
         Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
 
         GLES20.glDisable(GLES20.GL_BLEND)
@@ -290,6 +302,55 @@ class VrRenderer(
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(videoProg, "uTex"), 0)
         drawQuad(videoProg)
+    }
+
+    /** Model matrix of the cinema screen at its current (following) position. */
+    private fun setScreenModel(aspect: Float) {
+        val w = SCREEN_WIDTH * cfg.screenScale
+        val h = w / aspect
+        Matrix.setIdentityM(model, 0)
+        Matrix.rotateM(model, 0, Math.toDegrees(-sYaw.toDouble()).toFloat(), 0f, 1f, 0f)
+        Matrix.rotateM(model, 0, Math.toDegrees(sPitch.toDouble()).toFloat(), 1f, 0f, 0f)
+        Matrix.translateM(model, 0, 0f, 0f, -SCREEN_DISTANCE)
+        Matrix.scaleM(model, 0, w / 2f, h / 2f, 1f)
+    }
+
+    /**
+     * Moves the screen toward where you look. With "follow" at 0 it never moves (fixed
+     * in the room). In between, it only moves once you look far enough away from it.
+     * At 100% it is locked in front of your face.
+     */
+    private fun updateScreenFollow(dt: Float) {
+        val f = cfg.follow.coerceIn(0f, 1f)
+        if (f <= 0f) return
+        val headYaw = atan2(fwd[0], -fwd[2])
+        val headPitch = asin(fwd[1].coerceIn(-1f, 1f))
+        if (f >= 0.98f) {
+            sYaw = headYaw
+            sPitch = headPitch.coerceIn(-0.7f, 0.7f)
+            return
+        }
+        val rate = 1f - exp(-dt * (1.5f + 20f * f * f))
+        val yawDead = (1f - f) * 0.60f
+        val pitchDead = (1f - f) * 0.35f
+
+        var dy = headYaw - sYaw
+        while (dy > Math.PI) dy -= (2 * Math.PI).toFloat()
+        while (dy < -Math.PI) dy += (2 * Math.PI).toFloat()
+        if (abs(dy) > yawDead) sYaw += (dy - sign(dy) * yawDead) * rate
+
+        val dp = headPitch - sPitch
+        if (abs(dp) > pitchDead) sPitch += (dp - sign(dp) * pitchDead) * rate
+        sPitch = sPitch.coerceIn(-0.7f, 0.7f)
+    }
+
+    /** Lens test grid: straight lines, a border, a center cross and a circle. */
+    private fun drawGrid() {
+        setScreenModel(16f / 9f)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        drawOverlay(3f, 0f, 1f, 1f, 1f, 1f)
+        GLES20.glDisable(GLES20.GL_BLEND)
     }
 
     private fun drawMenu() {
@@ -553,9 +614,21 @@ class VrRenderer(
                     a = ring * mix(0.30, 1.0, fill);
                 } else if (uMode < 1.5) {
                     a = (1.0 - smoothstep(0.85, 1.0, r)) * uColor.a;
-                } else {
+                } else if (uMode < 2.5) {
                     float fill = step(vP.x * 0.5 + 0.5, uProgress);
                     a = mix(0.28, 0.95, fill);
+                } else {
+                    vec2 g = abs(fract(vec2(vP.x * 8.0, vP.y * 4.5) + 0.5) - 0.5);
+                    float line = 1.0 - smoothstep(0.012, 0.03, min(g.x, g.y));
+                    float axis = 1.0 - smoothstep(0.004, 0.012, min(abs(vP.x * 1.7778), abs(vP.y)));
+                    float circ = 1.0 - smoothstep(0.012, 0.03, abs(length(vec2(vP.x * 1.7778, vP.y)) - 0.9));
+                    float edge = smoothstep(0.975, 0.99, max(abs(vP.x), abs(vP.y)));
+                    vec3 col = mix(vec3(0.07), vec3(0.85), line);
+                    col = mix(col, vec3(0.3, 0.9, 0.4), edge);
+                    col = mix(col, vec3(0.3, 0.8, 1.0), circ);
+                    col = mix(col, vec3(1.0, 0.25, 0.2), axis);
+                    gl_FragColor = vec4(col, 1.0);
+                    return;
                 }
                 gl_FragColor = vec4(uColor.rgb * a, a);
             }
@@ -575,8 +648,9 @@ class VrRenderer(
             uniform sampler2D uTex;
             uniform vec4 uLens;
             uniform float uTan;
+            uniform float uCenter;
             void main() {
-                vec2 q = vec2(vP.x * uLens.x, vP.y) * uLens.y;
+                vec2 q = vec2((vP.x - uCenter) * uLens.x, vP.y) * uLens.y;
                 float r2 = dot(q, q);
                 vec2 s = q * (1.0 + uLens.z * r2 + uLens.w * r2 * r2);
                 vec2 uv = s / (2.0 * uTan) + 0.5;

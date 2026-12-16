@@ -64,6 +64,14 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { picker.launch(arrayOf("video/*")) }
         })
 
+        col.addView(Button(this).apply {
+            text = "Lens test grid (to adjust settings)"
+            textSize = 14f
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, VrPlayerActivity::class.java).putExtra(EXTRA_GRID, true))
+            }
+        })
+
         col.addView(TextView(this).apply {
             text = "Settings"
             textSize = 20f
@@ -76,6 +84,14 @@ class MainActivity : AppCompatActivity() {
         slider(col, "Screen size", VrSettings.KEY_SCREEN, 50, 160, 100) { "$it%" }
         slider(col, "Lens correction", VrSettings.KEY_LENS, 0, 160, 100) { "$it%" }
         slider(col, "Zoom (field of view)", VrSettings.KEY_ZOOM, 70, 140, 100) { "$it%" }
+        slider(col, "Screen follows my head", VrSettings.KEY_FOLLOW, 0, 100, 100) {
+            when {
+                it == 0 -> "0% (fixed in the room)"
+                it >= 100 -> "100% (locked in front of me)"
+                else -> "$it% (follows softly)"
+            }
+        }
+        slider(col, "Eye spacing (lens centers)", VrSettings.KEY_SPACING, -30, 30, 0) { "$it" }
 
         col.addView(TextView(this).apply {
             text = "Tip: if straight lines look curved at the edges, change Lens correction. " +

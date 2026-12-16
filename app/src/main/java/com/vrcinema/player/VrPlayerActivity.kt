@@ -53,12 +53,13 @@ class VrPlayerActivity : AppCompatActivity(), PlayerControl {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val grid = intent?.getBooleanExtra(EXTRA_GRID, false) == true
         val uri = intent?.data
-        if (uri == null) {
+        if (uri == null && !grid) {
             finish()
             return
         }
-        videoUri = uri
+        if (uri != null) videoUri = uri
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -76,7 +77,7 @@ class VrPlayerActivity : AppCompatActivity(), PlayerControl {
             Toast.makeText(this, "This phone has no gyroscope, so VR head tracking cannot work.", Toast.LENGTH_LONG).show()
         }
 
-        renderer = VrRenderer(tracker, this, VrSettings.load(this)) { surface ->
+        renderer = VrRenderer(tracker, this, VrSettings.load(this), grid) { surface ->
             currentSurface = surface
             main.post { player?.setVideoSurface(surface) }
         }
